@@ -19,3 +19,6 @@ yarn-error.log*
 *.njsproj
 *.sln
 *.sw?
+# text-baseline debug artefacts
+tools/text-baseline/last_*
+*.bak
