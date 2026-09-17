@@ -17,40 +17,56 @@ let prefs = {
     exportRefImage: false,
     imgSaveDialog: false,
 };
-// Measure exact baseline for each TEXT node by temporarily setting characters to 'H'
+// Measure the text metrics getText() needs to place AE area text on Figma's baseline.
+// AE puts the first baseline at box top + height of glyph 'd' (First Baseline: Ascent),
+// whatever the leading; Figma puts it at half-leading + ascender, shifted by vertical align.
+// Everything is measured on a throwaway clone at the page root: no "clip content" clipping,
+// and the original node is never modified.
 async function precomputeTextBaselines(nodes) {
     for (const node of nodes) {
-        if (node.type === 'TEXT') {
-            const originalChars = node.characters;
-            const originalAutoResize = node.textAutoResize;
-            const originalY = node.y;
+        if (node.type === 'TEXT' && node.characters.length > 0) {
+            let probe = null;
             try {
-                const fontName = (node.fontName !== figma.mixed)
-                    ? node.fontName
-                    : node.getRangeFontName(0, 1);
-                await figma.loadFontAsync(fontName);
-                // Lock box size, swap to 'H', then move to y=0 so the character
-                // renders inside the parent frame — absoluteRenderBounds is clipped
-                // by "clip content" frames for nodes that extend beyond the boundary.
-                // autoBaselineFromTop = rb.bottom - bb.top is a difference so it is
-                // position-independent: moving node doesn't change the result.
-                node.textAutoResize = 'NONE';
-                node.characters = 'H';
-                node.y = 0;
-                const bb = node.absoluteBoundingBox;
-                const rb = node.absoluteRenderBounds;
-                if (rb && bb) {
-                    textBaselineMap.set(node.id, {
-                        autoBaselineFromTop: rb.y + rb.height - bb.y,
-                        autoLineHeightPx: bb.height,
-                    });
+                const fonts = node.getRangeAllFontNames(0, node.characters.length);
+                await Promise.all(fonts.map(font => figma.loadFontAsync(font)));
+                probe = node.clone();
+                figma.currentPage.appendChild(probe);
+                probe.rotation = 0;
+                // a fixed-height box offsets the text block by its vertical alignment
+                let alignOffset = 0;
+                if (node.textAutoResize === 'NONE' || node.textAutoResize === 'TRUNCATE') {
+                    probe.textAutoResize = 'HEIGHT';
+                    const contentHeight = probe.height;
+                    if (node.textAlignVertical === 'CENTER') { alignOffset = (node.height - contentHeight) / 2; }
+                    if (node.textAlignVertical === 'BOTTOM') { alignOffset = node.height - contentHeight; }
                 }
+                // keep render bounds to the glyph outlines only
+                probe.effects = [];
+                probe.strokes = [];
+                probe.textDecoration = 'NONE';
+                probe.textCase = 'ORIGINAL';
+                // single line of 'H' (flat bottom): box top → baseline
+                probe.textAutoResize = 'WIDTH_AND_HEIGHT';
+                probe.characters = 'H';
+                const bbH = probe.absoluteBoundingBox;
+                const rbH = probe.absoluteRenderBounds;
+                const baselineFromLineTop = rbH.y + rbH.height - bbH.y;
+                // single line of 'd': box top → top of the ascender
+                probe.characters = 'd';
+                const bbD = probe.absoluteBoundingBox;
+                const rbD = probe.absoluteRenderBounds;
+                const aeAscent = baselineFromLineTop - (rbD.y - bbD.y);
+                // line box height without leading trim = the line height AE needs as leading
+                if (probe.leadingTrim && probe.leadingTrim !== 'NONE') { probe.leadingTrim = 'NONE'; }
+                textBaselineMap.set(node.id, {
+                    firstBaselineFromTop: alignOffset + baselineFromLineTop,
+                    aeAscent: aeAscent,
+                    lineHeightPx: probe.height,
+                });
             } catch(e) {
                 console.log('baseline precompute error', node.name, e);
             } finally {
-                try { node.characters = originalChars; } catch(e2) {}
-                try { node.textAutoResize = originalAutoResize; } catch(e2) {}
-                try { node.y = originalY; } catch(e2) {}
+                if (probe) { probe.remove(); }
             }
         }
         if ('children' in node) {
@@ -359,8 +375,9 @@ function nodeToObj(nodes) {
         // inject exact baseline measurements for text nodes
         if (node.type === 'TEXT' && textBaselineMap.has(node.id)) {
             const baselineData = textBaselineMap.get(node.id);
-            obj.autoBaselineFromTop = baselineData.autoBaselineFromTop;
-            obj.autoLineHeightPx = baselineData.autoLineHeightPx;
+            obj.firstBaselineFromTop = baselineData.firstBaselineFromTop;
+            obj.aeAscent = baselineData.aeAscent;
+            obj.lineHeightPx = baselineData.lineHeightPx;
         }
         // keep track of Auto-layout frames for alignment of children
         if (node.type === 'FRAME' && node.layoutMode !== 'NONE') {

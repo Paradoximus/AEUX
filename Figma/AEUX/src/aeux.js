@@ -191,24 +191,23 @@ function getText(layer, parentFrame) {
 
     var tempFrame = getFrame(layer, parentFrame);
     var lineHeight = getLineHeight(layer);
+    var boxPadding = lineHeight; // extra line so AE never clips the last line
 
-    // AE area text (addBoxText) anchor is at the first-line baseline.
-    // The installed host.jsx formula expects frame.y = center_y and converts:
-    //   position_y = (frame.y - frame.height/2 - rect.top) * compMult
-    // We only override frame.y when we have the exact baseline from code.js,
-    // otherwise we keep center_y so the host.jsx formula keeps working as before.
-    var layerTopInComp = tempFrame.y - layer.height / 2;
-    var frameY = tempFrame.y; // default: center_y — compatible with host.jsx formula
-    if (layer.autoBaselineFromTop !== undefined) {
-        // Exact per-font baseline measured in code.js via temporary 'H' render.
-        frameY = layerTopInComp + layer.autoBaselineFromTop;
+    // host.jsx centres the AE text box on frame.x/y, and AE puts the first baseline at
+    // box top + aeAscent (height of 'd') whatever the leading. Figma puts it at
+    // firstBaselineFromTop (both measured in code.js). Move the layer along its own y axis
+    // by the difference; boxPadding/2 keeps the box top in place while the box grows down.
+    var shift = boxPadding / 2;
+    if (layer.firstBaselineFromTop !== undefined) {
+        shift += layer.firstBaselineFromTop - layer.aeAscent;
     }
+    var matrix = layer.relativeTransform;
 
     frame = {
         width: layer.width,
-        height: layer.height + lineHeight, // extra line so AE never clips the last line
-        x: tempFrame.x,
-        y: frameY,
+        height: layer.height + boxPadding,
+        x: tempFrame.x + shift * matrix[0][1],
+        y: tempFrame.y + shift * matrix[1][1],
     };
     
 	var layerData =  {
@@ -293,9 +292,8 @@ function getText(layer, parentFrame) {
             return layer.lineHeight.value;
         } else if (layer.lineHeight.unit == 'PERCENT') {
             return layer.fontSize * (layer.lineHeight.value / 100); 
-        } else {        // line height set to auto
-            return layer.height / layer.fontSize;
-            // return null;
+        } else {        // line height set to auto: measured in code.js, AE's own auto (120%) as fallback
+            return layer.lineHeightPx || layer.fontSize * 1.2;
         }
     }
     function getTracking(layer) {
