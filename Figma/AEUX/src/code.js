@@ -13,6 +13,7 @@ let imageHashList = [];
 let imageBytesList = [];
 let rasterizeList = [];
 let textBaselineMap = new Map();
+let droppedSymbols = [];
 let prefs = {
     exportRefImage: false,
     imgSaveDialog: false,
@@ -74,8 +75,39 @@ async function precomputeTextBaselines(nodes) {
         }
     }
 }
+// postMessage can't carry Symbols ("Cannot unwrap symbol"). getElement() swaps a top-level
+// figma.mixed for its getRange*() value, but the API also nests it inside plain values, so
+// layer data is copied without Symbols before it goes to the UI. Nodes (parent,
+// mainComponent…) pass through untouched: walking them would pull in the whole document.
+function stripSymbols(value, path) {
+    if (typeof value === 'symbol') {
+        droppedSymbols.push(path);
+        return undefined;
+    }
+    if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) {
+        return value;
+    }
+    if (typeof value.id === 'string' && 'removed' in value) {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map((item, i) => stripSymbols(item, `${path}[${i}]`));
+    }
+    const copy = {};
+    for (const key in value) {
+        copy[key] = stripSymbols(value[key], `${path}.${key}`);
+    }
+    return copy;
+}
+// An error anywhere in the export used to leave the UI spinner running forever.
+// A footer message also stops the spinner.
+function reportExportError(error) {
+    console.error('AEUX:', error);
+    figma.ui.postMessage({ type: 'footerMsg', action: `Error: ${error && error.message ? error.message : error}`, layerCount: null });
+}
 // receive message from the UI
-figma.ui.onmessage = async message => {
+figma.ui.onmessage = message => onUiMessage(message).catch(reportExportError);
+async function onUiMessage(message) {
     if (message.type === 'getPrefs') {
         // console.log('get those prefs');
         figma.clientStorage.getAsync('aeux.prefs')
@@ -114,6 +146,7 @@ figma.ui.onmessage = async message => {
         imageBytesList = [];
         rasterizeList = [];
         textBaselineMap = new Map();
+        droppedSymbols = [];
         let exportJSON = false;
         if (message.exportJSON) {
             exportJSON = true;
@@ -136,6 +169,9 @@ figma.ui.onmessage = async message => {
             console.log(error);
             console.log('selected layers need to be inside of a frame');
             figma.ui.postMessage({ type: 'footerMsg', action: 'Layers must be inside of a frame', layerCount: null });
+        }
+        if (droppedSymbols.length > 0) {
+            console.warn('AEUX: figma.mixed dropped from', [...new Set(droppedSymbols)]);
         }
         let refImg = null, tempGroup, parentFrame;
         if (prefs.exportRefImage) { // include a reference image with transfer
@@ -169,57 +205,69 @@ figma.ui.onmessage = async message => {
             function clone(val) {
                 return JSON.parse(JSON.stringify(val));
             }
-            function asyncCollectHashes(id, cb) {
-                setTimeout(() => {
+            function asyncCollectHashes(id, cb, fail) {
+                setTimeout(async () => {
                     // console.log('done with', item);
                     let shape = figma.getNodeById(id);
                     // disable effects
                     let effectVisList = []; // to store the effect visibility
                     let effects;
-                    if (shape.effects) {
-                        effects = clone(shape.effects);
-                        effects.forEach(effect => {
-                            effectVisList.push(effect.visible);
-                            if (effect.type == 'DROP_SHADOW' || effect.type == 'LAYER_BLUR') {
-                                effect.visible = false;
-                            }
+                    try {
+                        if (shape.effects) {
+                            effects = clone(shape.effects);
+                            effects.forEach(effect => {
+                                effectVisList.push(effect.visible);
+                                if (effect.type == 'DROP_SHADOW' || effect.type == 'LAYER_BLUR') {
+                                    effect.visible = false;
+                                }
+                            });
+                            shape.effects = effects;
+                        }
+                        let compMult = 3;
+                        let imgScale = Math.min(3500 / Math.max(shape.width, shape.height), compMult); // limit it to 4000px
+                        // console.log('IMAGESCALE', imgScale, shape);
+                        const img = await shape.exportAsync({
+                            format: "PNG",
+                            useAbsoluteBounds: true,
+                            constraint: { type: "SCALE", value: imgScale }
                         });
-                        shape.effects = effects;
-                    }
-                    let compMult = 3;
-                    let imgScale = Math.min(3500 / Math.max(shape.width, shape.height), compMult); // limit it to 4000px
-                    // console.log('IMAGESCALE', imgScale, shape);
-                    shape.exportAsync({
-                        format: "PNG",
-                        useAbsoluteBounds: true,
-                        constraint: { type: "SCALE", value: imgScale }
-                    })
-                        .then(img => {
                         imageHashList.push({
                             hash: figma.createImage(img).hash,
                             id: `${shape.name.replace(/^\*\s/, '').replace(/^\*/, '')}_${id}`
                         });
-                    });
-                    // re-enable effects 
-                    for (let i = 0; i < effectVisList.length; i++) {
-                        effects[i].visible = effectVisList[i];
+                        cb();
                     }
-                    shape.effects = effects;
-                    cb();
+                    catch (error) {
+                        // without this Promise.all waits for cb() forever
+                        fail(new Error(`can't rasterize "${shape ? shape.name : id}": ${error.message}`));
+                    }
+                    finally {
+                        // re-enable effects, also after a failed export: they are switched off in the document itself
+                        if (effects) {
+                            for (let i = 0; i < effectVisList.length; i++) {
+                                effects[i].visible = effectVisList[i];
+                            }
+                            shape.effects = effects;
+                        }
+                    }
                 }, 100);
             }
             let requests = rasterizeList.map((item) => {
-                return new Promise((resolve) => {
-                    asyncCollectHashes(item, resolve);
+                return new Promise((resolve, reject) => {
+                    asyncCollectHashes(item, resolve, reject);
                 });
             });
-            Promise.all(requests)
-                .then(() => storeImageData(imageHashList, shapeTree, refImg))
-                .then(() => {
-                // remove the reference mask
-                tempGroup.parent.appendChild(parentFrame);
-                tempGroup.remove();
-            });
+            try {
+                await Promise.all(requests);
+                await storeImageData(imageHashList, shapeTree, refImg);
+            }
+            finally {
+                // remove the reference mask, also after an error: it wraps the frame in the document
+                if (tempGroup) {
+                    tempGroup.parent.appendChild(parentFrame);
+                    tempGroup.remove();
+                }
+            }
         }
         else {
             // check if images need to export then send message to ui.ts
@@ -230,7 +278,7 @@ figma.ui.onmessage = async message => {
                 figma.ui.postMessage({ type: 'fetchAEUX', data: shapeTree });
             }
             else {
-                storeImageData(imageHashList, shapeTree, null);
+                await storeImageData(imageHashList, shapeTree, null);
             }
         }
         // console.log('imageHashList', imageHashList);
@@ -269,7 +317,7 @@ figma.ui.onmessage = async message => {
     // }
     //Communicate back to the UI
     // console.log('send message back to ui');
-};
+}
 function nodeToObj(nodes) {
     //   console.log('nodes', nodes);
     if (nodes.length < 1) {
@@ -366,6 +414,9 @@ function nodeToObj(nodes) {
                 }
                 // layer.fontName !== (figma.mixed)) ? layer.fontName.family : layer.getRangeFontName(0,1).family
                 // if (key === 'parent') { console.log(element); }
+                if (key !== 'children') { // children were built by nodeToObj()
+                    element = stripSymbols(element, `${node.name} [${node.type}].${key}`);
+                }
                 obj[key] = element;
             }
             catch (error) {

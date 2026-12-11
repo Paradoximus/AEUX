@@ -22,3 +22,6 @@ yarn-error.log*
 # text-baseline debug artefacts
 tools/text-baseline/last_*
 *.bak
+
+# derivative fonts: licensed, keep out of the public fork
+fonts_tabmod/
