@@ -240,6 +240,32 @@ figma.ui.onmessage = message => {
 	// console.log('send message back to ui');
 }
 
+function readTextFont(node) {
+    // Read fontName directly. Figma does not always include it when enumerating the node.
+    function readFont(getFont) {
+        try {
+            const font = getFont();
+            if (font && typeof font.family === 'string' && font.family &&
+                typeof font.style === 'string' && font.style) {
+                return { family: font.family, style: font.style };
+            }
+        }
+        catch (error) {
+            console.warn('AEUX: could not read font metadata for', node.name, error);
+        }
+    }
+
+    const font = readFont(() => node.fontName);
+    if (font || !node.characters.length) {
+        return font;
+    }
+
+    // AEUX uses the first character's font when a layer contains multiple styles.
+    return readFont(() => node.getRangeFontName(0, 1)) || readFont(() => {
+        const [segment] = node.getStyledTextSegments(['fontName'], 0, 1);
+        return segment && segment.fontName;
+    });
+}
 function nodeToObj (nodes) {
 //   console.log('nodes', nodes);
   
@@ -356,6 +382,9 @@ function nodeToObj (nodes) {
                 console.log('ERROR', error);
                 
             }          
+        }
+        if (node.type === 'TEXT') {
+            obj['fontName'] = readTextFont(node);
         }
         // keep track of Auto-layout frames for alignment of children
         if (node.type === 'FRAME' && node.layoutMode !== 'NONE') { obj.type = 'AUTOLAYOUT'}

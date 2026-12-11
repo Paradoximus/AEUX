@@ -1,4 +1,10 @@
-export function getPostscript(fontName) {
+export function getPostscript(fontName, layerName) {
+    if (!fontName || typeof fontName.family !== 'string' || !fontName.family ||
+        typeof fontName.style !== 'string' || !fontName.style) {
+        console.warn(`AEUX: font missing for "${layerName}". Using Arial Regular.`);
+        return fontList.Arial.Regular;
+    }
+
     let postScriptName = matchPostscript(fontName);
 
     if (!postScriptName) {        // unable to find the font in the list, revert to format: FontName-Style

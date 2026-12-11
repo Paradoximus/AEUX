@@ -62,7 +62,12 @@ var vm = new Vue({
 
 // receiving messages back from code.ts
 onmessage = (event) => {
-    let msg = event.data.pluginMessage;
+    handlePluginMessage(event.data.pluginMessage).catch(error => {
+        console.error('AEUX:', error);
+        setFooterMsg(null, `Export failed: ${error.message}`);
+    });
+};
+async function handlePluginMessage(msg) {
     console.log(msg);
   
     if (msg && msg.type === 'retPrefs') {

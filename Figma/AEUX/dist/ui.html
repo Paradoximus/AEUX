@@ -35430,7 +35430,7 @@ function getText(layer, parentFrame) {
         stroke: getStrokes(layer),
         blendMode: getLayerBlending(layer.blendMode),
         // fontName: layer.style.fontPostScriptName,
-        fontName: _triclops_js__WEBPACK_IMPORTED_MODULE_1__["getPostscript"](layer.fontName),
+        fontName: _triclops_js__WEBPACK_IMPORTED_MODULE_1__["getPostscript"](layer.fontName, layer.name),
         // fontName: layer.fontName.family.replaceAll(' ', '') + '-' + layer.fontName.style.replaceAll(' ', ''),
         fontSize: layer.fontSize,
         // trackingAdjusted: layer.style.letterSpacing / layer.style.fontSize * 1000,
@@ -36668,7 +36668,13 @@ function getRotation(layer) {
 "use strict";
 __webpack_require__.r(__webpack_exports__);
 /* harmony export (binding) */ __webpack_require__.d(__webpack_exports__, "getPostscript", function() { return getPostscript; });
-function getPostscript(fontName) {
+function getPostscript(fontName, layerName) {
+    if (!fontName || typeof fontName.family !== 'string' || !fontName.family ||
+        typeof fontName.style !== 'string' || !fontName.style) {
+        console.warn(`AEUX: font missing for "${layerName}". Using Arial Regular.`);
+        return fontList.Arial.Regular;
+    }
+
     let postScriptName = matchPostscript(fontName);
 
     if (!postScriptName) {        // unable to find the font in the list, revert to format: FontName-Style
@@ -39251,7 +39257,12 @@ var vm = new vue_dist_vue_esm_js__WEBPACK_IMPORTED_MODULE_1__["default"]({
 });
 // receiving messages back from code.ts
 onmessage = (event) => {
-    let msg = event.data.pluginMessage;
+    handlePluginMessage(event.data.pluginMessage).catch(error => {
+        console.error('AEUX:', error);
+        setFooterMsg(null, `Export failed: ${error.message}`);
+    });
+};
+async function handlePluginMessage(msg) {
     console.log(msg);
     if (msg && msg.type === 'retPrefs') {
         vm.prefs = msg.prefs;
@@ -39392,7 +39403,7 @@ onmessage = (event) => {
         // console.log('LayerCount', msg.layerCount);
         setFooterMsg(msg.layerCount, msg.action);
     }
-};
+}
 function setFooterMsg(layerCount, action) {
     if (layerCount === null) {
         vm.footerMsg = action;
